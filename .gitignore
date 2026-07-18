@@ -1,0 +1,11 @@
+# Rust build artifacts
+target/
+
+# OS metadata
+.DS_Store
+
+# R metadata
+.Rhistory
+.RData
+.Ruserdata
+.Rproj.user

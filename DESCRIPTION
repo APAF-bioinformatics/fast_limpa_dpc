@@ -1,0 +1,10 @@
+Package: fastlimpadpc
+Title: Fast Limpa DPC Rust Core Engine
+Version: 0.1.0
+Authors@R: person("Ignatius", "Pang", role = c("aut", "cre"))
+Description: High performance Rust core engine for DPC model fitting and missing value handling.
+License: MIT
+Encoding: UTF-8
+Config/rextendr/version: 0.5.0
+SystemRequirements: Cargo (Rust's package manager), rustc >= 1.65.0, xz
+Config/roxygen2/version: 8.0.0
