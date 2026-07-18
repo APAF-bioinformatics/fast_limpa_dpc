@@ -44,6 +44,51 @@ fn rust_dpc_impute(matrix: Doubles, nrows: i32, ncols: i32, beta0: f64, beta1: f
     Ok(list!(imputed = imp_r, standard_errors = se_r))
 }
 
+#[extendr]
+/// Perform parallel peptide-to-protein group rollup (dpcQuant rollup)
+fn rust_peptides_to_proteins(
+    matrix: Doubles,
+    nsamples: i32,
+    protein_start_rows: Integers,
+    protein_npeptides: Integers,
+    sigma_vec: Doubles,
+    dpc: Doubles,
+    prior_mean: f64,
+    prior_sd: f64,
+    prior_logFC: f64,
+    standard_errors: bool,
+    newton_polish: bool,
+) -> std::result::Result<List, String> {
+    let vec_matrix: Vec<f64> = matrix.iter().map(|x| x.inner()).collect();
+    let ns = nsamples as usize;
+    let vec_start_rows: Vec<i32> = protein_start_rows.iter().map(|x| x.inner()).collect();
+    let vec_npeptides: Vec<i32> = protein_npeptides.iter().map(|x| x.inner()).collect();
+    let vec_sigma: Vec<f64> = sigma_vec.iter().map(|x| x.inner()).collect();
+    let vec_dpc: Vec<f64> = dpc.iter().map(|x| x.inner()).collect();
+    
+    let (expr, se) = dpc_core::rust_peptides_to_proteins_core(
+        &vec_matrix,
+        ns,
+        &vec_start_rows,
+        &vec_npeptides,
+        &vec_sigma,
+        &vec_dpc,
+        prior_mean,
+        prior_sd,
+        prior_logFC,
+        standard_errors,
+        newton_polish,
+    )?;
+    
+    let expr_r = Doubles::from_values(expr);
+    let se_r = Doubles::from_values(se);
+    
+    Ok(list!(
+        E = expr_r,
+        standard_error = se_r
+    ))
+}
+
 // C-FFI exports for direct .C() / dyn.load() execution in R
 #[no_mangle]
 pub extern "C" fn c_rust_fit_dpc(
@@ -78,4 +123,5 @@ extendr_module! {
     mod fast_limpa_dpc;
     fn rust_fit_dpc;
     fn rust_dpc_impute;
+    fn rust_peptides_to_proteins;
 }

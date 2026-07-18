@@ -757,6 +757,464 @@ pub fn fit_dpc_parameters(
     })
 }
 
+fn cholesky_decompose(a: &[f64], n: usize) -> Option<Vec<f64>> {
+    if n == 0 || a.len() != n * n {
+        return None;
+    }
+    let mut l = vec![0.0; n * n];
+    let mut success = true;
+    (0..n).for_each(|i| {
+        if !success { return; }
+        (0..=i).for_each(|j| {
+            if !success { return; }
+            let sum: f64 = (0..j).map(|k| l[i * n + k] * l[j * n + k]).sum();
+            if i == j {
+                let val = a[i * n + i] - sum;
+                if val <= 0.0 {
+                    success = false;
+                } else {
+                    l[i * n + j] = val.sqrt();
+                }
+            } else {
+                let ljj = l[j * n + j];
+                if ljj.abs() < 1e-15 {
+                    success = false;
+                } else {
+                    l[i * n + j] = (a[i * n + j] - sum) / ljj;
+                }
+            }
+        });
+    });
+    if success { Some(l) } else { None }
+}
+
+fn cholesky_solve(l: &[f64], b: &[f64], n: usize) -> Vec<f64> {
+    if n == 0 || l.len() != n * n || b.len() != n {
+        return vec![0.0; n];
+    }
+    let mut y = vec![0.0; n];
+    (0..n).for_each(|i| {
+        let sum: f64 = (0..i).map(|k| l[i * n + k] * y[k]).sum();
+        let lii = l[i * n + i];
+        y[i] = if lii.abs() < 1e-15 { 0.0 } else { (b[i] - sum) / lii };
+    });
+    let mut x = vec![0.0; n];
+    (0..n).rev().for_each(|i| {
+        let sum: f64 = ((i + 1)..n).map(|k| l[k * n + i] * x[k]).sum();
+        let lii = l[i * n + i];
+        x[i] = if lii.abs() < 1e-15 { 0.0 } else { (y[i] - sum) / lii };
+    });
+    x
+}
+
+fn cholesky_invert(l: &[f64], n: usize) -> Vec<f64> {
+    if n == 0 || l.len() != n * n {
+        return vec![0.0; n * n];
+    }
+    let mut inv = vec![0.0; n * n];
+    (0..n).for_each(|j| {
+        let mut e = vec![0.0; n];
+        e[j] = 1.0;
+        let col = cholesky_solve(l, &e, n);
+        (0..n).for_each(|i| {
+            inv[i * n + j] = col[i];
+        });
+    });
+    inv
+}
+
+fn compute_mu(beta: &[f64], nsamples: usize, npeptides: usize) -> Vec<f64> {
+    let expected_len = nsamples + if npeptides > 1 { npeptides - 1 } else { 0 };
+    if beta.len() < expected_len || nsamples == 0 || npeptides == 0 {
+        return vec![0.0; npeptides * nsamples];
+    }
+    let mut mu = vec![0.0; npeptides * nsamples];
+    if npeptides == 1 {
+        (0..nsamples).for_each(|s| {
+            mu[s] = beta[s];
+        });
+    } else {
+        let b_last = -(0..(npeptides - 1)).map(|p| beta[nsamples + p]).sum::<f64>();
+        (0..npeptides).for_each(|p| {
+            let bp = if p < npeptides - 1 {
+                beta[nsamples + p]
+            } else {
+                b_last
+            };
+            (0..nsamples).for_each(|s| {
+                mu[p * nsamples + s] = beta[s] + bp;
+            });
+        });
+    }
+    mu
+}
+
+fn peptides_to_protein_obj_grad_hess(
+    beta: &[f64],
+    y: &[f64],
+    nsamples: usize,
+    npeptides: usize,
+    sigma: f64,
+    beta0: f64,
+    beta1: f64,
+    prior_mean: f64,
+    prior_sd: f64,
+    prior_logFC: f64,
+    compute_hess: bool,
+) -> (f64, Vec<f64>, Option<Vec<f64>>) {
+    let nbeta = nsamples + if npeptides > 1 { npeptides - 1 } else { 0 };
+    let safe_sigma = sigma.max(1e-4);
+    let safe_prior_sd = prior_sd.max(1e-4);
+    let safe_prior_logFC = prior_logFC.max(1e-4);
+    
+    let mu = compute_mu(beta, nsamples, npeptides);
+    
+    let mut q = 0.0;
+    let mut grad = vec![0.0; nbeta];
+    let mut hess = if compute_hess { Some(vec![0.0; nbeta * nbeta]) } else { None };
+    
+    let mut d = vec![0.0; npeptides * nsamples];
+    let mut h = vec![0.0; npeptides * nsamples];
+    
+    (0..npeptides).for_each(|p| {
+        (0..nsamples).for_each(|s| {
+            let idx = p * nsamples + s;
+            let val = y[idx];
+            let mu_val = mu[idx];
+            
+            if val.is_finite() {
+                let diff = val - mu_val;
+                q += (diff / safe_sigma).powi(2);
+                d[idx] = -2.0 * diff / (safe_sigma * safe_sigma);
+                h[idx] = 2.0 / (safe_sigma * safe_sigma);
+            } else {
+                let (g, g_prime, g_second) = (0..16).fold((0.0, 0.0, 0.0), |(acc_g, acc_gp, acc_g2), k| {
+                    let zk = GH_16_NODES[k];
+                    let wk = GH_16_WEIGHTS[k];
+                    let eta = beta0 + beta1 * (mu_val + safe_sigma * zk);
+                    let p_mis = sigmoid(-eta);
+                    let dl = dlogis(eta);
+                    let d_tanh = (eta / 2.0).tanh();
+                    (
+                        acc_g + wk * p_mis,
+                        acc_gp - beta1 * wk * dl,
+                        acc_g2 + beta1 * beta1 * wk * dl * d_tanh,
+                    )
+                });
+                
+                let g_clamped = g.max(1e-300);
+                q -= 2.0 * g_clamped.ln();
+                d[idx] = -2.0 * g_prime / g_clamped;
+                h[idx] = 2.0 * (g_prime * g_prime - g_clamped * g_second) / (g_clamped * g_clamped);
+            }
+        });
+    });
+    
+    (0..nsamples).for_each(|s| {
+        grad[s] = (0..npeptides).map(|p| d[p * nsamples + s]).sum();
+    });
+    
+    if npeptides > 1 {
+        (0..(npeptides - 1)).for_each(|j| {
+            grad[nsamples + j] = (0..nsamples).map(|s| d[j * nsamples + s] - d[(npeptides - 1) * nsamples + s]).sum();
+        });
+    }
+    
+    let theta_sum: f64 = beta[0..nsamples].iter().sum();
+    let theta_mean = theta_sum / (nsamples as f64);
+    
+    q += (theta_mean - prior_mean).powi(2) / (safe_prior_sd * safe_prior_sd);
+    (0..nsamples).for_each(|s| {
+        q += (beta[s] - theta_mean).powi(2) / (safe_prior_logFC * safe_prior_logFC);
+    });
+    
+    (0..nsamples).for_each(|s| {
+        let dq_prior = 2.0 * (theta_mean - prior_mean) / ((nsamples as f64) * safe_prior_sd * safe_prior_sd)
+            + 2.0 * (beta[s] - theta_mean) / (safe_prior_logFC * safe_prior_logFC);
+        grad[s] += dq_prior;
+    });
+    
+    if let Some(ref mut hess_mat) = hess {
+        let prior_term_diag = 2.0 / ((nsamples as f64) * (nsamples as f64) * safe_prior_sd * safe_prior_sd)
+            + 2.0 * (1.0 - 1.0 / (nsamples as f64)) / (safe_prior_logFC * safe_prior_logFC);
+        let prior_term_off = 2.0 / ((nsamples as f64) * (nsamples as f64) * safe_prior_sd * safe_prior_sd)
+            - 2.0 / ((nsamples as f64) * safe_prior_logFC * safe_prior_logFC);
+            
+        (0..nsamples).for_each(|a| {
+            (0..nsamples).for_each(|b| {
+                let h_sum = if a == b {
+                    (0..npeptides).map(|p| h[p * nsamples + a]).sum::<f64>() + prior_term_diag
+                } else {
+                    prior_term_off
+                };
+                hess_mat[a * nbeta + b] = h_sum;
+            });
+        });
+        
+        if npeptides > 1 {
+            let last_p = npeptides - 1;
+            
+            (0..nsamples).for_each(|s| {
+                (0..(npeptides - 1)).for_each(|j| {
+                    let val = h[j * nsamples + s] - h[last_p * nsamples + s];
+                    hess_mat[s * nbeta + (nsamples + j)] = val;
+                    hess_mat[(nsamples + j) * nbeta + s] = val;
+                });
+            });
+            
+            let sum_h_last: f64 = (0..nsamples).map(|s| h[last_p * nsamples + s]).sum();
+            
+            (0..(npeptides - 1)).for_each(|i| {
+                (0..(npeptides - 1)).for_each(|j| {
+                    let h_val = if i == j {
+                        (0..nsamples).map(|s| h[i * nsamples + s]).sum::<f64>() + sum_h_last
+                    } else {
+                        sum_h_last
+                    };
+                    hess_mat[(nsamples + i) * nbeta + (nsamples + j)] = h_val;
+                });
+            });
+        }
+    }
+    
+    (q, grad, hess)
+}
+
+fn optimize_protein_group(
+    y: &[f64],
+    nsamples: usize,
+    npeptides: usize,
+    sigma: f64,
+    beta0: f64,
+    beta1: f64,
+    prior_mean: f64,
+    prior_sd: f64,
+    prior_logFC: f64,
+    newton_polish: bool,
+    start: &[f64],
+) -> (Vec<f64>, Vec<f64>) {
+    let nbeta = nsamples + if npeptides > 1 { npeptides - 1 } else { 0 };
+    let mut beta = start.to_vec();
+    
+    for _iter in 0..15 {
+        let (obj, grad, hess_opt) = peptides_to_protein_obj_grad_hess(
+            &beta,
+            y,
+            nsamples,
+            npeptides,
+            sigma,
+            beta0,
+            beta1,
+            prior_mean,
+            prior_sd,
+            prior_logFC,
+            true,
+        );
+        
+        let grad_norm = grad.iter().map(|&x| x.powi(2)).sum::<f64>().sqrt();
+        if grad_norm < 1e-6 {
+            break;
+        }
+        
+        let mut hess = hess_opt.unwrap();
+        let mut decomp = cholesky_decompose(&hess, nbeta);
+        if decomp.is_none() {
+            let max_diag = (0..nbeta).map(|i| hess[i * nbeta + i]).fold(0.0, f64::max);
+            let eps = max_diag * 1e-8;
+            (0..nbeta).for_each(|i| {
+                hess[i * nbeta + i] += eps;
+            });
+            decomp = cholesky_decompose(&hess, nbeta);
+        }
+        
+        if let Some(l) = decomp {
+            let step = cholesky_solve(&l, &grad, nbeta);
+            let mut alpha = 1.0;
+            let mut line_search_success = false;
+            for _ in 0..10 {
+                let mut next_beta = vec![0.0; nbeta];
+                (0..nbeta).for_each(|i| {
+                    next_beta[i] = beta[i] - alpha * step[i];
+                });
+                let (test_obj, _, _) = peptides_to_protein_obj_grad_hess(
+                    &next_beta,
+                    y,
+                    nsamples,
+                    npeptides,
+                    sigma,
+                    beta0,
+                    beta1,
+                    prior_mean,
+                    prior_sd,
+                    prior_logFC,
+                    false,
+                );
+                
+                if test_obj < obj && test_obj.is_finite() {
+                    beta = next_beta;
+                    line_search_success = true;
+                    break;
+                }
+                alpha *= 0.5;
+            }
+            if !line_search_success {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    
+    let (_, grad, hess_opt) = peptides_to_protein_obj_grad_hess(
+        &beta,
+        y,
+        nsamples,
+        npeptides,
+        sigma,
+        beta0,
+        beta1,
+        prior_mean,
+        prior_sd,
+        prior_logFC,
+        true,
+    );
+    let mut hess = hess_opt.unwrap();
+    let mut decomp = cholesky_decompose(&hess, nbeta);
+    if decomp.is_none() {
+        let max_diag = (0..nbeta).map(|i| hess[i * nbeta + i]).fold(0.0, f64::max);
+        let eps = max_diag * 1e-8;
+        (0..nbeta).for_each(|i| {
+            hess[i * nbeta + i] += eps;
+        });
+        decomp = cholesky_decompose(&hess, nbeta);
+    }
+    
+    let mut standard_errors = vec![0.0; nsamples];
+    if let Some(l) = decomp {
+        let qinv = cholesky_invert(&l, nbeta);
+        
+        if newton_polish {
+            let step = cholesky_solve(&l, &grad, nbeta);
+            (0..nbeta).for_each(|i| {
+                beta[i] -= step[i];
+            });
+        }
+        
+        (0..nsamples).for_each(|s| {
+            standard_errors[s] = (2.0 * qinv[s * nbeta + s]).max(0.0).sqrt();
+        });
+    } else {
+        standard_errors.fill(1.0);
+    }
+    
+    let protein_expression = beta[0..nsamples].to_vec();
+    (protein_expression, standard_errors)
+}
+
+fn compute_starting_values(yimp_slice: &[f64], nsamples: usize, npeptides: usize) -> Vec<f64> {
+    let nbeta = nsamples + if npeptides > 1 { npeptides - 1 } else { 0 };
+    let mut beta = vec![0.0; nbeta];
+    
+    (0..nsamples).for_each(|s| {
+        let sum: f64 = (0..npeptides).map(|p| yimp_slice[p * nsamples + s]).sum();
+        beta[s] = sum / (npeptides as f64);
+    });
+    
+    if npeptides > 1 {
+        let mut b = vec![0.0; npeptides];
+        (0..npeptides).for_each(|p| {
+            let sum: f64 = (0..nsamples).map(|s| yimp_slice[p * nsamples + s]).sum();
+            b[p] = sum / (nsamples as f64);
+        });
+        let b_sum: f64 = b.iter().sum();
+        let b_mean = b_sum / (npeptides as f64);
+        (0..(npeptides - 1)).for_each(|p| {
+            beta[nsamples + p] = b[p] - b_mean;
+        });
+    }
+    beta
+}
+
+pub fn rust_peptides_to_proteins_core(
+    matrix: &[f64],
+    nsamples: usize,
+    protein_start_rows: &[i32],
+    protein_npeptides: &[i32],
+    sigma_vec: &[f64],
+    dpc: &[f64],
+    prior_mean: f64,
+    prior_sd: f64,
+    prior_logFC: f64,
+    standard_errors: bool,
+    newton_polish: bool,
+) -> Result<(Vec<f64>, Vec<f64>), String> {
+    let nproteins = protein_start_rows.len();
+    if nproteins != protein_npeptides.len() || nproteins != sigma_vec.len() {
+        return Err("Length mismatch between protein_start_rows, protein_npeptides, and sigma_vec".to_string());
+    }
+    if matrix.is_empty() || nsamples == 0 {
+        return Err("Empty input matrix or zero samples".to_string());
+    }
+    if dpc.len() < 2 {
+        return Err("DPC parameter vector must have length at least 2".to_string());
+    }
+    
+    let beta0 = dpc[0];
+    let beta1 = dpc[1];
+    
+    let (yimp, _) = dpc_impute_matrix(matrix, matrix.len() / nsamples, nsamples, beta0, beta1)?;
+    
+    let results: Vec<(Vec<f64>, Vec<f64>)> = (0..nproteins)
+        .into_par_iter()
+        .map(|i| {
+            let start_row = protein_start_rows[i] as usize;
+            let npeptides = protein_npeptides[i] as usize;
+            let sigma = sigma_vec[i];
+            
+            let start_idx = start_row * nsamples;
+            let end_idx = (start_row + npeptides) * nsamples;
+            
+            if end_idx > matrix.len() {
+                return (vec![0.0; nsamples], vec![1.0; nsamples]);
+            }
+            
+            let y_slice = &matrix[start_idx..end_idx];
+            let yimp_slice = &yimp[start_idx..end_idx];
+            
+            let start_vals = compute_starting_values(yimp_slice, nsamples, npeptides);
+            
+            optimize_protein_group(
+                y_slice,
+                nsamples,
+                npeptides,
+                sigma,
+                beta0,
+                beta1,
+                prior_mean,
+                prior_sd,
+                prior_logFC,
+                newton_polish,
+                &start_vals,
+            )
+        })
+        .collect();
+        
+    let mut protein_expr = vec![0.0; nproteins * nsamples];
+    let mut stderr_expr = vec![0.0; nproteins * nsamples];
+    
+    (0..nproteins).for_each(|i| {
+        let (expr, se) = &results[i];
+        (0..nsamples).for_each(|s| {
+            protein_expr[i * nsamples + s] = expr[s];
+            if standard_errors {
+                stderr_expr[i * nsamples + s] = se[s];
+            }
+        });
+    });
+    
+    Ok((protein_expr, stderr_expr))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
