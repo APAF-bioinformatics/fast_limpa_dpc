@@ -41,8 +41,13 @@ pub fn validate_matrix_shape(matrix: &[f64], nrows: usize, ncols: usize) -> Resu
 
 #[inline(always)]
 pub fn sigmoid(x: f64) -> f64 {
-    let clamped_x = x.clamp(-700.0, 700.0);
-    1.0 / (1.0 + (-clamped_x).exp())
+    if x >= 0.0 {
+        let e = (-x).exp();
+        1.0 / (1.0 + e)
+    } else {
+        let e = x.exp();
+        e / (1.0 + e)
+    }
 }
 
 #[inline(always)]
@@ -408,25 +413,32 @@ fn optimize_peptide_posterior(
     logsigma_mean: f64,
     logsigma_sd: f64,
 ) -> (f64, f64) {
-    let obs: Vec<f64> = row.iter().copied().filter(|v| v.is_finite()).collect();
-    let nobs = obs.len() as f64;
-    let nmis = (row.len() - obs.len()) as f64;
+    let nobs = row.iter().filter(|&&v| v.is_finite()).count() as f64;
+    let nmis = (row.len() as f64) - nobs;
 
     let eval_obj_grad = |par: [f64; 2]| -> (f64, [f64; 2]) {
         let mu = par[0];
         let logsigma = par[1];
         let sigma = logsigma.exp().max(1e-4);
 
-        let mut q = ((mu - mu_mean) / mu_sd).powi(2) + ((logsigma - logsigma_mean) / logsigma_sd).powi(2);
-        let mut dq_mu = 2.0 * (mu - mu_mean) / (mu_sd * mu_sd);
-        let mut dq_logsigma = 2.0 * (logsigma - logsigma_mean) / (logsigma_sd * logsigma_sd);
+        let inv_mu_sd2 = 1.0 / (mu_sd * mu_sd);
+        let inv_ls_sd2 = 1.0 / (logsigma_sd * logsigma_sd);
+        let inv_sigma2 = 1.0 / (sigma * sigma);
+
+        let mu_diff = mu - mu_mean;
+        let ls_diff = logsigma - logsigma_mean;
+        let mut q = mu_diff * mu_diff * inv_mu_sd2 + ls_diff * ls_diff * inv_ls_sd2;
+        let mut dq_mu = 2.0 * mu_diff * inv_mu_sd2;
+        let mut dq_logsigma = 2.0 * ls_diff * inv_ls_sd2;
 
         if nobs > 0.0 {
-            let sum_sq_diff: f64 = obs.iter().map(|&yo| (yo - mu).powi(2)).sum();
-            let sum_diff: f64 = obs.iter().map(|&yo| yo - mu).sum();
-            q += 2.0 * (nobs - 1.0) * logsigma + sum_sq_diff / (sigma * sigma);
-            dq_mu -= 2.0 * sum_diff / (sigma * sigma);
-            dq_logsigma += 2.0 * (nobs - 1.0) - 2.0 * sum_sq_diff / (sigma * sigma);
+            let (sum_sq_diff, sum_diff) = row.iter().filter(|&&v| v.is_finite()).fold((0.0, 0.0), |(sq, sd), &yo| {
+                let d = yo - mu;
+                (sq + d * d, sd + d)
+            });
+            q += 2.0 * (nobs - 1.0) * logsigma + sum_sq_diff * inv_sigma2;
+            dq_mu -= 2.0 * sum_diff * inv_sigma2;
+            dq_logsigma += 2.0 * (nobs - 1.0) - 2.0 * sum_sq_diff * inv_sigma2;
         }
 
         if nmis > 0.0 {
@@ -541,10 +553,10 @@ fn optimize_global_dpc(
             .zip(mu.par_iter())
             .zip(sigma.par_iter())
             .map(|((row, &mui), &sigmai)| {
-                let obs: Vec<f64> = row.iter().copied().filter(|v| v.is_finite()).collect();
-                let nmis = (row.len() - obs.len()) as f64;
+                let obs_count = row.iter().filter(|&&v| v.is_finite()).count();
+                let nmis = (row.len() - obs_count) as f64;
 
-                let (row_q_obs, row_dq_b0_obs, row_dq_b1_obs) = obs.iter().fold((0.0, 0.0, 0.0), |(q, b0, b1), &yo| {
+                let (row_q_obs, row_dq_b0_obs, row_dq_b1_obs) = row.iter().filter(|&&v| v.is_finite()).fold((0.0, 0.0, 0.0), |(q, b0, b1), &yo| {
                     let eta = beta0 + beta1 * yo;
                     let p_log = log_sigmoid(eta);
                     let s_neg = sigmoid(-eta);
@@ -757,6 +769,7 @@ pub fn fit_dpc_parameters(
     })
 }
 
+#[inline(always)]
 fn cholesky_decompose_direct(a: &[f64], n: usize, l: &mut [f64]) -> bool {
     if n == 0 || a.len() != n * n || l.len() != n * n {
         return false;
@@ -788,6 +801,7 @@ fn cholesky_decompose_direct(a: &[f64], n: usize, l: &mut [f64]) -> bool {
     success
 }
 
+#[inline(always)]
 fn cholesky_solve_direct(l: &[f64], b: &[f64], n: usize, x: &mut [f64], y: &mut [f64]) {
     if n == 0 || l.len() != n * n || b.len() != n || x.len() != n || y.len() != n {
         return;
@@ -804,6 +818,7 @@ fn cholesky_solve_direct(l: &[f64], b: &[f64], n: usize, x: &mut [f64], y: &mut 
     });
 }
 
+#[inline(always)]
 fn cholesky_invert_direct(l: &[f64], n: usize, inv: &mut [f64], e: &mut [f64], col: &mut [f64], y_temp: &mut [f64]) {
     if n == 0 || l.len() != n * n || inv.len() != n * n || e.len() != n || col.len() != n || y_temp.len() != n {
         return;
@@ -819,6 +834,7 @@ fn cholesky_invert_direct(l: &[f64], n: usize, inv: &mut [f64], e: &mut [f64], c
     });
 }
 
+#[inline(always)]
 fn compute_mu_direct(beta: &[f64], nsamples: usize, npeptides: usize, mu: &mut [f64]) {
     let expected_len = nsamples + if npeptides > 1 { npeptides - 1 } else { 0 };
     if beta.len() < expected_len || nsamples == 0 || npeptides == 0 || mu.len() < npeptides * nsamples {
@@ -864,6 +880,10 @@ fn peptides_to_protein_obj_grad_hess_direct(
     let safe_sigma = sigma.max(1e-4);
     let safe_prior_sd = prior_sd.max(1e-4);
     let safe_prior_logFC = prior_logFC.max(1e-4);
+    let inv_sigma2 = 1.0 / (safe_sigma * safe_sigma);
+    let inv_prior_sd2 = 1.0 / (safe_prior_sd * safe_prior_sd);
+    let inv_prior_logFC2 = 1.0 / (safe_prior_logFC * safe_prior_logFC);
+    let beta1_sq = beta1 * beta1;
     
     compute_mu_direct(beta, nsamples, npeptides, mu);
     
@@ -882,9 +902,9 @@ fn peptides_to_protein_obj_grad_hess_direct(
             
             if val.is_finite() {
                 let diff = val - mu_val;
-                q += (diff / safe_sigma).powi(2);
-                d[idx] = -2.0 * diff / (safe_sigma * safe_sigma);
-                h[idx] = 2.0 / (safe_sigma * safe_sigma);
+                q += diff * diff * inv_sigma2;
+                d[idx] = -2.0 * diff * inv_sigma2;
+                h[idx] = 2.0 * inv_sigma2;
             } else {
                 let (g, g_prime, g_second) = (0..16).fold((0.0, 0.0, 0.0), |(acc_g, acc_gp, acc_g2), k| {
                     let zk = GH_16_NODES[k];
@@ -897,7 +917,7 @@ fn peptides_to_protein_obj_grad_hess_direct(
                     (
                         acc_g + wk * p_mis,
                         acc_gp - beta1 * wk * dl,
-                        acc_g2 + beta1 * beta1 * wk * dl * d_tanh,
+                        acc_g2 + beta1_sq * wk * dl * d_tanh,
                     )
                 });
                 
@@ -922,22 +942,26 @@ fn peptides_to_protein_obj_grad_hess_direct(
     let theta_sum: f64 = beta[0..nsamples].iter().sum();
     let theta_mean = theta_sum / (nsamples as f64);
     
-    q += (theta_mean - prior_mean).powi(2) / (safe_prior_sd * safe_prior_sd);
+    let theta_diff = theta_mean - prior_mean;
+    q += theta_diff * theta_diff * inv_prior_sd2;
     (0..nsamples).for_each(|s| {
-        q += (beta[s] - theta_mean).powi(2) / (safe_prior_logFC * safe_prior_logFC);
+        let d = beta[s] - theta_mean;
+        q += d * d * inv_prior_logFC2;
     });
     
+    let nsamples_f = nsamples as f64;
+    let prior_grad_mean = 2.0 * theta_diff / (nsamples_f * safe_prior_sd * safe_prior_sd);
     (0..nsamples).for_each(|s| {
-        let dq_prior = 2.0 * (theta_mean - prior_mean) / ((nsamples as f64) * safe_prior_sd * safe_prior_sd)
-            + 2.0 * (beta[s] - theta_mean) / (safe_prior_logFC * safe_prior_logFC);
+        let dq_prior = prior_grad_mean + 2.0 * (beta[s] - theta_mean) * inv_prior_logFC2;
         grad[s] += dq_prior;
     });
     
     if compute_hess {
-        let prior_term_diag = 2.0 / ((nsamples as f64) * (nsamples as f64) * safe_prior_sd * safe_prior_sd)
-            + 2.0 * (1.0 - 1.0 / (nsamples as f64)) / (safe_prior_logFC * safe_prior_logFC);
-        let prior_term_off = 2.0 / ((nsamples as f64) * (nsamples as f64) * safe_prior_sd * safe_prior_sd)
-            - 2.0 / ((nsamples as f64) * safe_prior_logFC * safe_prior_logFC);
+        let inv_n2_psd2 = 2.0 / (nsamples_f * nsamples_f * safe_prior_sd * safe_prior_sd);
+        let prior_term_diag = inv_n2_psd2
+            + 2.0 * (1.0 - 1.0 / nsamples_f) * inv_prior_logFC2;
+        let prior_term_off = inv_n2_psd2
+            - 2.0 / (nsamples_f * safe_prior_logFC * safe_prior_logFC);
             
         (0..nsamples).for_each(|a| {
             (0..nsamples).for_each(|b| {
@@ -1138,6 +1162,7 @@ fn optimize_protein_group(
     expr_out.copy_from_slice(&beta[0..nsamples]);
 }
 
+#[inline(always)]
 fn compute_starting_values_direct(yimp_slice: &[f64], nsamples: usize, npeptides: usize, beta: &mut [f64], b_scratch: &mut [f64]) {
     (0..nsamples).for_each(|s| {
         let sum: f64 = (0..npeptides).map(|p| yimp_slice[p * nsamples + s]).sum();
