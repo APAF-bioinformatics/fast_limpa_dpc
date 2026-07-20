@@ -890,9 +890,10 @@ fn peptides_to_protein_obj_grad_hess_direct(
                     let zk = GH_16_NODES[k];
                     let wk = GH_16_WEIGHTS[k];
                     let eta = beta0 + beta1 * (mu_val + safe_sigma * zk);
-                    let p_mis = sigmoid(-eta);
-                    let dl = dlogis(eta);
-                    let d_tanh = (eta / 2.0).tanh();
+                    let s = sigmoid(eta);
+                    let p_mis = 1.0 - s;
+                    let dl = s * p_mis;
+                    let d_tanh = 2.0 * s - 1.0;
                     (
                         acc_g + wk * p_mis,
                         acc_gp - beta1 * wk * dl,
