@@ -21,3 +21,4 @@ ndarray = "0.16"
 [profile.release]
 lto = true
 codegen-units = 1
+panic = "abort"
