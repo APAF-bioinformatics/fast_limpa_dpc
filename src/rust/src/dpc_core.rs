@@ -992,7 +992,10 @@ fn optimize_protein_group(
     prior_logFC: f64,
     newton_polish: bool,
     start: &[f64],
-) -> (Vec<f64>, Vec<f64>) {
+    expr_out: &mut [f64],
+    se_out: &mut [f64],
+    compute_se: bool,
+) {
     let nbeta = nsamples + if npeptides > 1 { npeptides - 1 } else { 0 };
     let mut beta = start.to_vec();
     
@@ -1078,37 +1081,39 @@ fn optimize_protein_group(
         prior_logFC,
         true,
     );
-    let mut hess = hess_opt.unwrap();
-    let mut decomp = cholesky_decompose(&hess, nbeta);
-    if decomp.is_none() {
-        let max_diag = (0..nbeta).map(|i| hess[i * nbeta + i]).fold(0.0, f64::max);
-        let eps = max_diag * 1e-8;
-        (0..nbeta).for_each(|i| {
-            hess[i * nbeta + i] += eps;
-        });
-        decomp = cholesky_decompose(&hess, nbeta);
-    }
     
-    let mut standard_errors = vec![0.0; nsamples];
-    if let Some(l) = decomp {
-        let qinv = cholesky_invert(&l, nbeta);
-        
-        if newton_polish {
-            let step = cholesky_solve(&l, &grad, nbeta);
+    if compute_se || newton_polish {
+        let mut hess = hess_opt.unwrap();
+        let mut decomp = cholesky_decompose(&hess, nbeta);
+        if decomp.is_none() {
+            let max_diag = (0..nbeta).map(|i| hess[i * nbeta + i]).fold(0.0, f64::max);
+            let eps = max_diag * 1e-8;
             (0..nbeta).for_each(|i| {
-                beta[i] -= step[i];
+                hess[i * nbeta + i] += eps;
             });
+            decomp = cholesky_decompose(&hess, nbeta);
         }
         
-        (0..nsamples).for_each(|s| {
-            standard_errors[s] = (2.0 * qinv[s * nbeta + s]).max(0.0).sqrt();
-        });
-    } else {
-        standard_errors.fill(1.0);
+        if let Some(l) = decomp {
+            if newton_polish {
+                let step = cholesky_solve(&l, &grad, nbeta);
+                (0..nbeta).for_each(|i| {
+                    beta[i] -= step[i];
+                });
+            }
+            
+            if compute_se {
+                let qinv = cholesky_invert(&l, nbeta);
+                (0..nsamples).for_each(|s| {
+                    se_out[s] = (2.0 * qinv[s * nbeta + s]).max(0.0).sqrt();
+                });
+            }
+        } else if compute_se {
+            se_out.fill(1.0);
+        }
     }
     
-    let protein_expression = beta[0..nsamples].to_vec();
-    (protein_expression, standard_errors)
+    expr_out.copy_from_slice(&beta[0..nsamples]);
 }
 
 fn compute_starting_values(yimp_slice: &[f64], nsamples: usize, npeptides: usize) -> Vec<f64> {
@@ -1164,9 +1169,14 @@ pub fn rust_peptides_to_proteins_core(
     
     let (yimp, _) = dpc_impute_matrix(matrix, matrix.len() / nsamples, nsamples, beta0, beta1)?;
     
-    let results: Vec<(Vec<f64>, Vec<f64>)> = (0..nproteins)
-        .into_par_iter()
-        .map(|i| {
+    let mut protein_expr = vec![0.0; nproteins * nsamples];
+    let mut stderr_expr = vec![0.0; nproteins * nsamples];
+    
+    protein_expr.par_chunks_mut(nsamples)
+        .with_min_len(128)
+        .zip(stderr_expr.par_chunks_mut(nsamples).with_min_len(128))
+        .enumerate()
+        .for_each(|(i, (expr_slice, se_slice))| {
             let start_row = protein_start_rows[i] as usize;
             let npeptides = protein_npeptides[i] as usize;
             let sigma = sigma_vec[i];
@@ -1175,7 +1185,9 @@ pub fn rust_peptides_to_proteins_core(
             let end_idx = (start_row + npeptides) * nsamples;
             
             if end_idx > matrix.len() {
-                return (vec![0.0; nsamples], vec![1.0; nsamples]);
+                expr_slice.fill(0.0);
+                se_slice.fill(1.0);
+                return;
             }
             
             let y_slice = &matrix[start_idx..end_idx];
@@ -1195,22 +1207,11 @@ pub fn rust_peptides_to_proteins_core(
                 prior_logFC,
                 newton_polish,
                 &start_vals,
-            )
-        })
-        .collect();
-        
-    let mut protein_expr = vec![0.0; nproteins * nsamples];
-    let mut stderr_expr = vec![0.0; nproteins * nsamples];
-    
-    (0..nproteins).for_each(|i| {
-        let (expr, se) = &results[i];
-        (0..nsamples).for_each(|s| {
-            protein_expr[i * nsamples + s] = expr[s];
-            if standard_errors {
-                stderr_expr[i * nsamples + s] = se[s];
-            }
+                expr_slice,
+                se_slice,
+                standard_errors,
+            );
         });
-    });
     
     Ok((protein_expr, stderr_expr))
 }
