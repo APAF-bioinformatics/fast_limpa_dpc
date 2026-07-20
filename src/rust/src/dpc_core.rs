@@ -757,11 +757,11 @@ pub fn fit_dpc_parameters(
     })
 }
 
-fn cholesky_decompose(a: &[f64], n: usize) -> Option<Vec<f64>> {
-    if n == 0 || a.len() != n * n {
-        return None;
+fn cholesky_decompose_direct(a: &[f64], n: usize, l: &mut [f64]) -> bool {
+    if n == 0 || a.len() != n * n || l.len() != n * n {
+        return false;
     }
-    let mut l = vec![0.0; n * n];
+    l.fill(0.0);
     let mut success = true;
     (0..n).for_each(|i| {
         if !success { return; }
@@ -785,50 +785,45 @@ fn cholesky_decompose(a: &[f64], n: usize) -> Option<Vec<f64>> {
             }
         });
     });
-    if success { Some(l) } else { None }
+    success
 }
 
-fn cholesky_solve(l: &[f64], b: &[f64], n: usize) -> Vec<f64> {
-    if n == 0 || l.len() != n * n || b.len() != n {
-        return vec![0.0; n];
+fn cholesky_solve_direct(l: &[f64], b: &[f64], n: usize, x: &mut [f64], y: &mut [f64]) {
+    if n == 0 || l.len() != n * n || b.len() != n || x.len() != n || y.len() != n {
+        return;
     }
-    let mut y = vec![0.0; n];
     (0..n).for_each(|i| {
         let sum: f64 = (0..i).map(|k| l[i * n + k] * y[k]).sum();
         let lii = l[i * n + i];
         y[i] = if lii.abs() < 1e-15 { 0.0 } else { (b[i] - sum) / lii };
     });
-    let mut x = vec![0.0; n];
     (0..n).rev().for_each(|i| {
         let sum: f64 = ((i + 1)..n).map(|k| l[k * n + i] * x[k]).sum();
         let lii = l[i * n + i];
         x[i] = if lii.abs() < 1e-15 { 0.0 } else { (y[i] - sum) / lii };
     });
-    x
 }
 
-fn cholesky_invert(l: &[f64], n: usize) -> Vec<f64> {
-    if n == 0 || l.len() != n * n {
-        return vec![0.0; n * n];
+fn cholesky_invert_direct(l: &[f64], n: usize, inv: &mut [f64], e: &mut [f64], col: &mut [f64], y_temp: &mut [f64]) {
+    if n == 0 || l.len() != n * n || inv.len() != n * n || e.len() != n || col.len() != n || y_temp.len() != n {
+        return;
     }
-    let mut inv = vec![0.0; n * n];
+    inv.fill(0.0);
     (0..n).for_each(|j| {
-        let mut e = vec![0.0; n];
+        e.fill(0.0);
         e[j] = 1.0;
-        let col = cholesky_solve(l, &e, n);
+        cholesky_solve_direct(l, e, n, col, y_temp);
         (0..n).for_each(|i| {
             inv[i * n + j] = col[i];
         });
     });
-    inv
 }
 
-fn compute_mu(beta: &[f64], nsamples: usize, npeptides: usize) -> Vec<f64> {
+fn compute_mu_direct(beta: &[f64], nsamples: usize, npeptides: usize, mu: &mut [f64]) {
     let expected_len = nsamples + if npeptides > 1 { npeptides - 1 } else { 0 };
-    if beta.len() < expected_len || nsamples == 0 || npeptides == 0 {
-        return vec![0.0; npeptides * nsamples];
+    if beta.len() < expected_len || nsamples == 0 || npeptides == 0 || mu.len() < npeptides * nsamples {
+        return;
     }
-    let mut mu = vec![0.0; npeptides * nsamples];
     if npeptides == 1 {
         (0..nsamples).for_each(|s| {
             mu[s] = beta[s];
@@ -846,10 +841,9 @@ fn compute_mu(beta: &[f64], nsamples: usize, npeptides: usize) -> Vec<f64> {
             });
         });
     }
-    mu
 }
 
-fn peptides_to_protein_obj_grad_hess(
+fn peptides_to_protein_obj_grad_hess_direct(
     beta: &[f64],
     y: &[f64],
     nsamples: usize,
@@ -861,20 +855,24 @@ fn peptides_to_protein_obj_grad_hess(
     prior_sd: f64,
     prior_logFC: f64,
     compute_hess: bool,
-) -> (f64, Vec<f64>, Option<Vec<f64>>) {
-    let nbeta = nsamples + if npeptides > 1 { npeptides - 1 } else { 0 };
+    mu: &mut [f64],
+    grad: &mut [f64],
+    hess: &mut [f64],
+    d: &mut [f64],
+    h: &mut [f64],
+) -> f64 {
     let safe_sigma = sigma.max(1e-4);
     let safe_prior_sd = prior_sd.max(1e-4);
     let safe_prior_logFC = prior_logFC.max(1e-4);
     
-    let mu = compute_mu(beta, nsamples, npeptides);
+    compute_mu_direct(beta, nsamples, npeptides, mu);
     
     let mut q = 0.0;
-    let mut grad = vec![0.0; nbeta];
-    let mut hess = if compute_hess { Some(vec![0.0; nbeta * nbeta]) } else { None };
-    
-    let mut d = vec![0.0; npeptides * nsamples];
-    let mut h = vec![0.0; npeptides * nsamples];
+    let nbeta = nsamples + if npeptides > 1 { npeptides - 1 } else { 0 };
+    grad[0..nbeta].fill(0.0);
+    if compute_hess {
+        hess[0..nbeta * nbeta].fill(0.0);
+    }
     
     (0..npeptides).for_each(|p| {
         (0..nsamples).for_each(|s| {
@@ -934,7 +932,7 @@ fn peptides_to_protein_obj_grad_hess(
         grad[s] += dq_prior;
     });
     
-    if let Some(ref mut hess_mat) = hess {
+    if compute_hess {
         let prior_term_diag = 2.0 / ((nsamples as f64) * (nsamples as f64) * safe_prior_sd * safe_prior_sd)
             + 2.0 * (1.0 - 1.0 / (nsamples as f64)) / (safe_prior_logFC * safe_prior_logFC);
         let prior_term_off = 2.0 / ((nsamples as f64) * (nsamples as f64) * safe_prior_sd * safe_prior_sd)
@@ -947,7 +945,7 @@ fn peptides_to_protein_obj_grad_hess(
                 } else {
                     prior_term_off
                 };
-                hess_mat[a * nbeta + b] = h_sum;
+                hess[a * nbeta + b] = h_sum;
             });
         });
         
@@ -957,8 +955,8 @@ fn peptides_to_protein_obj_grad_hess(
             (0..nsamples).for_each(|s| {
                 (0..(npeptides - 1)).for_each(|j| {
                     let val = h[j * nsamples + s] - h[last_p * nsamples + s];
-                    hess_mat[s * nbeta + (nsamples + j)] = val;
-                    hess_mat[(nsamples + j) * nbeta + s] = val;
+                    hess[s * nbeta + (nsamples + j)] = val;
+                    hess[(nsamples + j) * nbeta + s] = val;
                 });
             });
             
@@ -971,13 +969,13 @@ fn peptides_to_protein_obj_grad_hess(
                     } else {
                         sum_h_last
                     };
-                    hess_mat[(nsamples + i) * nbeta + (nsamples + j)] = h_val;
+                    hess[(nsamples + i) * nbeta + (nsamples + j)] = h_val;
                 });
             });
         }
     }
     
-    (q, grad, hess)
+    q
 }
 
 fn optimize_protein_group(
@@ -991,17 +989,28 @@ fn optimize_protein_group(
     prior_sd: f64,
     prior_logFC: f64,
     newton_polish: bool,
-    start: &[f64],
+    beta: &mut [f64],
+    next_beta: &mut [f64],
+    mu: &mut [f64],
+    grad: &mut [f64],
+    hess: &mut [f64],
+    d: &mut [f64],
+    h: &mut [f64],
+    l: &mut [f64],
+    y_temp: &mut [f64],
+    x_temp: &mut [f64],
+    inv: &mut [f64],
+    e_temp: &mut [f64],
+    col_temp: &mut [f64],
     expr_out: &mut [f64],
     se_out: &mut [f64],
     compute_se: bool,
 ) {
     let nbeta = nsamples + if npeptides > 1 { npeptides - 1 } else { 0 };
-    let mut beta = start.to_vec();
     
     for _iter in 0..15 {
-        let (obj, grad, hess_opt) = peptides_to_protein_obj_grad_hess(
-            &beta,
+        let obj = peptides_to_protein_obj_grad_hess_direct(
+            beta,
             y,
             nsamples,
             npeptides,
@@ -1012,35 +1021,38 @@ fn optimize_protein_group(
             prior_sd,
             prior_logFC,
             true,
+            mu,
+            grad,
+            hess,
+            d,
+            h,
         );
         
-        let grad_norm = grad.iter().map(|&x| x.powi(2)).sum::<f64>().sqrt();
+        let grad_norm = grad[0..nbeta].iter().map(|&x| x.powi(2)).sum::<f64>().sqrt();
         if grad_norm < 1e-6 {
             break;
         }
         
-        let mut hess = hess_opt.unwrap();
-        let mut decomp = cholesky_decompose(&hess, nbeta);
-        if decomp.is_none() {
+        let mut decomp_ok = cholesky_decompose_direct(hess, nbeta, l);
+        if !decomp_ok {
             let max_diag = (0..nbeta).map(|i| hess[i * nbeta + i]).fold(0.0, f64::max);
             let eps = max_diag * 1e-8;
             (0..nbeta).for_each(|i| {
                 hess[i * nbeta + i] += eps;
             });
-            decomp = cholesky_decompose(&hess, nbeta);
+            decomp_ok = cholesky_decompose_direct(hess, nbeta, l);
         }
         
-        if let Some(l) = decomp {
-            let step = cholesky_solve(&l, &grad, nbeta);
+        if decomp_ok {
+            cholesky_solve_direct(l, grad, nbeta, x_temp, y_temp);
             let mut alpha = 1.0;
             let mut line_search_success = false;
             for _ in 0..10 {
-                let mut next_beta = vec![0.0; nbeta];
                 (0..nbeta).for_each(|i| {
-                    next_beta[i] = beta[i] - alpha * step[i];
+                    next_beta[i] = beta[i] - alpha * x_temp[i];
                 });
-                let (test_obj, _, _) = peptides_to_protein_obj_grad_hess(
-                    &next_beta,
+                let test_obj = peptides_to_protein_obj_grad_hess_direct(
+                    next_beta,
                     y,
                     nsamples,
                     npeptides,
@@ -1051,10 +1063,15 @@ fn optimize_protein_group(
                     prior_sd,
                     prior_logFC,
                     false,
+                    mu,
+                    grad,
+                    hess,
+                    d,
+                    h,
                 );
                 
                 if test_obj < obj && test_obj.is_finite() {
-                    beta = next_beta;
+                    beta[0..nbeta].copy_from_slice(&next_beta[0..nbeta]);
                     line_search_success = true;
                     break;
                 }
@@ -1068,8 +1085,8 @@ fn optimize_protein_group(
         }
     }
     
-    let (_, grad, hess_opt) = peptides_to_protein_obj_grad_hess(
-        &beta,
+    let _ = peptides_to_protein_obj_grad_hess_direct(
+        beta,
         y,
         nsamples,
         npeptides,
@@ -1080,32 +1097,36 @@ fn optimize_protein_group(
         prior_sd,
         prior_logFC,
         true,
+        mu,
+        grad,
+        hess,
+        d,
+        h,
     );
     
     if compute_se || newton_polish {
-        let mut hess = hess_opt.unwrap();
-        let mut decomp = cholesky_decompose(&hess, nbeta);
-        if decomp.is_none() {
+        let mut decomp_ok = cholesky_decompose_direct(hess, nbeta, l);
+        if !decomp_ok {
             let max_diag = (0..nbeta).map(|i| hess[i * nbeta + i]).fold(0.0, f64::max);
             let eps = max_diag * 1e-8;
             (0..nbeta).for_each(|i| {
                 hess[i * nbeta + i] += eps;
             });
-            decomp = cholesky_decompose(&hess, nbeta);
+            decomp_ok = cholesky_decompose_direct(hess, nbeta, l);
         }
         
-        if let Some(l) = decomp {
+        if decomp_ok {
             if newton_polish {
-                let step = cholesky_solve(&l, &grad, nbeta);
+                cholesky_solve_direct(l, grad, nbeta, x_temp, y_temp);
                 (0..nbeta).for_each(|i| {
-                    beta[i] -= step[i];
+                    beta[i] -= x_temp[i];
                 });
             }
             
             if compute_se {
-                let qinv = cholesky_invert(&l, nbeta);
+                cholesky_invert_direct(l, nbeta, inv, e_temp, col_temp, y_temp);
                 (0..nsamples).for_each(|s| {
-                    se_out[s] = (2.0 * qinv[s * nbeta + s]).max(0.0).sqrt();
+                    se_out[s] = (2.0 * inv[s * nbeta + s]).max(0.0).sqrt();
                 });
             }
         } else if compute_se {
@@ -1116,28 +1137,23 @@ fn optimize_protein_group(
     expr_out.copy_from_slice(&beta[0..nsamples]);
 }
 
-fn compute_starting_values(yimp_slice: &[f64], nsamples: usize, npeptides: usize) -> Vec<f64> {
-    let nbeta = nsamples + if npeptides > 1 { npeptides - 1 } else { 0 };
-    let mut beta = vec![0.0; nbeta];
-    
+fn compute_starting_values_direct(yimp_slice: &[f64], nsamples: usize, npeptides: usize, beta: &mut [f64], b_scratch: &mut [f64]) {
     (0..nsamples).for_each(|s| {
         let sum: f64 = (0..npeptides).map(|p| yimp_slice[p * nsamples + s]).sum();
         beta[s] = sum / (npeptides as f64);
     });
     
     if npeptides > 1 {
-        let mut b = vec![0.0; npeptides];
         (0..npeptides).for_each(|p| {
             let sum: f64 = (0..nsamples).map(|s| yimp_slice[p * nsamples + s]).sum();
-            b[p] = sum / (nsamples as f64);
+            b_scratch[p] = sum / (nsamples as f64);
         });
-        let b_sum: f64 = b.iter().sum();
+        let b_sum: f64 = b_scratch[0..npeptides].iter().sum();
         let b_mean = b_sum / (npeptides as f64);
         (0..(npeptides - 1)).for_each(|p| {
-            beta[nsamples + p] = b[p] - b_mean;
+            beta[nsamples + p] = b_scratch[p] - b_mean;
         });
     }
-    beta
 }
 
 pub fn rust_peptides_to_proteins_core(
@@ -1193,7 +1209,104 @@ pub fn rust_peptides_to_proteins_core(
             let y_slice = &matrix[start_idx..end_idx];
             let yimp_slice = &yimp[start_idx..end_idx];
             
-            let start_vals = compute_starting_values(yimp_slice, nsamples, npeptides);
+            let nbeta = nsamples + if npeptides > 1 { npeptides - 1 } else { 0 };
+            
+            let mut beta_stack = [0.0; 64];
+            let mut next_beta_stack = [0.0; 64];
+            let mut mu_stack = [0.0; 512];
+            let mut grad_stack = [0.0; 64];
+            let mut hess_stack = [0.0; 4096];
+            let mut d_stack = [0.0; 512];
+            let mut h_stack = [0.0; 512];
+            let mut l_stack = [0.0; 4096];
+            let mut y_temp_stack = [0.0; 64];
+            let mut x_temp_stack = [0.0; 64];
+            let mut inv_stack = [0.0; 4096];
+            let mut e_temp_stack = [0.0; 64];
+            let mut col_temp_stack = [0.0; 64];
+            let mut b_scratch_stack = [0.0; 512];
+            
+            let mut beta_heap;
+            let mut next_beta_heap;
+            let mut mu_heap;
+            let mut grad_heap;
+            let mut hess_heap;
+            let mut d_heap;
+            let mut h_heap;
+            let mut l_heap;
+            let mut y_temp_heap;
+            let mut x_temp_heap;
+            let mut inv_heap;
+            let mut e_temp_heap;
+            let mut col_temp_heap;
+            let mut b_scratch_heap;
+            
+            let (
+                beta,
+                next_beta,
+                mu,
+                grad,
+                hess,
+                d,
+                h,
+                l,
+                y_temp,
+                x_temp,
+                inv,
+                e_temp,
+                col_temp,
+                b_scratch,
+            ) = if nbeta <= 64 && npeptides * nsamples <= 512 {
+                (
+                    &mut beta_stack[0..nbeta],
+                    &mut next_beta_stack[0..nbeta],
+                    &mut mu_stack[0..npeptides * nsamples],
+                    &mut grad_stack[0..nbeta],
+                    &mut hess_stack[0..nbeta * nbeta],
+                    &mut d_stack[0..npeptides * nsamples],
+                    &mut h_stack[0..npeptides * nsamples],
+                    &mut l_stack[0..nbeta * nbeta],
+                    &mut y_temp_stack[0..nbeta],
+                    &mut x_temp_stack[0..nbeta],
+                    &mut inv_stack[0..nbeta * nbeta],
+                    &mut e_temp_stack[0..nbeta],
+                    &mut col_temp_stack[0..nbeta],
+                    &mut b_scratch_stack[0..npeptides],
+                )
+            } else {
+                beta_heap = vec![0.0; nbeta];
+                next_beta_heap = vec![0.0; nbeta];
+                mu_heap = vec![0.0; npeptides * nsamples];
+                grad_heap = vec![0.0; nbeta];
+                hess_heap = vec![0.0; nbeta * nbeta];
+                d_heap = vec![0.0; npeptides * nsamples];
+                h_heap = vec![0.0; npeptides * nsamples];
+                l_heap = vec![0.0; nbeta * nbeta];
+                y_temp_heap = vec![0.0; nbeta];
+                x_temp_heap = vec![0.0; nbeta];
+                inv_heap = vec![0.0; nbeta * nbeta];
+                e_temp_heap = vec![0.0; nbeta];
+                col_temp_heap = vec![0.0; nbeta];
+                b_scratch_heap = vec![0.0; npeptides];
+                (
+                    &mut beta_heap[..],
+                    &mut next_beta_heap[..],
+                    &mut mu_heap[..],
+                    &mut grad_heap[..],
+                    &mut hess_heap[..],
+                    &mut d_heap[..],
+                    &mut h_heap[..],
+                    &mut l_heap[..],
+                    &mut y_temp_heap[..],
+                    &mut x_temp_heap[..],
+                    &mut inv_heap[..],
+                    &mut e_temp_heap[..],
+                    &mut col_temp_heap[..],
+                    &mut b_scratch_heap[..],
+                )
+            };
+            
+            compute_starting_values_direct(yimp_slice, nsamples, npeptides, beta, b_scratch);
             
             optimize_protein_group(
                 y_slice,
@@ -1206,7 +1319,19 @@ pub fn rust_peptides_to_proteins_core(
                 prior_sd,
                 prior_logFC,
                 newton_polish,
-                &start_vals,
+                beta,
+                next_beta,
+                mu,
+                grad,
+                hess,
+                d,
+                h,
+                l,
+                y_temp,
+                x_temp,
+                inv,
+                e_temp,
+                col_temp,
                 expr_slice,
                 se_slice,
                 standard_errors,
