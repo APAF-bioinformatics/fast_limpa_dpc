@@ -2,8 +2,13 @@
 
 S3method(dpcQuant,EList)
 S3method(dpcQuant,default)
+S3method(dpcQuantByRow,EList)
+S3method(dpcQuantByRow,default)
+export(dpc)
 export(dpcCN)
+export(dpcImpute)
 export(dpcQuant)
+export(dpcQuantByRow)
 export(peptides2Proteins)
 importFrom(limpa,estimateDPCIntercept)
 importFrom(methods,new)

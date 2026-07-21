@@ -1,5 +1,5 @@
 # R wrappers for Rust functions matching limpa signatures
-# APAF Bioinformatics | R/wrappers.R | Approved | 2026-07-19
+# APAF Bioinformatics | R/wrappers.R | Approved | 2026-07-21
 
 #' Fit DPC parameters using Rust core engine
 #'
@@ -56,9 +56,41 @@ dpcCN <- function(y, dpc.start=NULL, dpc.slope.start=0.7, iterations=2L, subset=
   names(out$mu) <- rownames(y_sub)
   names(out$sigma) <- rownames(y_sub)
   out$n.detected <- rust_res$n_detected
+  names(out$n.detected) <- rownames(y_sub)
   out$nsamples <- rust_res$nsamples
-  
+
+  if (verbose) message("dpc = ", format(out$dpc))
+
   return(out)
+}
+
+#' Fit detection probability curve (DPC) matching limpa::dpc
+#'
+#' @param y matrix of log-intensities
+#' @param model model type, either "cn" or "on"
+#' @param dpc.start starting values for DPC parameters
+#' @param dpc.slope.start starting value for beta1 if dpc.start is NULL
+#' @param iterations number of iterations
+#' @param subset systematic subset limit
+#' @param robust logical
+#' @param verbose logical
+#' @return dpc fit list object
+#' @export
+dpc <- function(y, model="cn", dpc.start=NULL, dpc.slope.start=0.7, iterations=2L, subset=2000L, robust=TRUE, verbose=FALSE) {
+  model <- match.arg(model, c("cn", "on"))
+  switch(model,
+    cn = dpcCN(y=y,
+      dpc.start=dpc.start,
+      dpc.slope.start=dpc.slope.start,
+      iterations=iterations,
+      subset=subset,
+      verbose=verbose),
+    on = limpa::dpcON(y=y,
+      dpc.start=dpc.start,
+      dpc.slope.start=dpc.slope.start,
+      robust=robust,
+      verbose=verbose)
+  )
 }
 
 #' Summarize peptide to protein log-expression using Rust core engine
@@ -107,6 +139,11 @@ peptides2Proteins <- function(y, protein.id, sigma=0.5, dpc=c(-4,0.7), prior.mea
   y_flat <- as.double(t(y))
   y_flat[is.na(y_flat)] <- NaN
 
+  # Ensure dpc parameter format
+  if (hasName(dpc, "beta0") && hasName(dpc, "beta1")) {
+    dpc <- c(dpc[["beta0"]], dpc[["beta1"]])
+  }
+
   # Call extendr function from fastlimpadpc
   rust_res <- rust_peptides_to_proteins(
     y_flat,
@@ -126,7 +163,7 @@ peptides2Proteins <- function(y, protein.id, sigma=0.5, dpc=c(-4,0.7), prior.mea
   rownames(z) <- protein.id.unique
   colnames(z) <- colnames(y)
 
-  # Calculate nobs using lapply/do.call (avoiding loops)
+  # Calculate nobs using lapply (avoiding imperative loops)
   nobs_list <- lapply(seq_len(nproteins), function(i.protein) {
     start <- protein_start_rows[i.protein] + 1
     end <- start + protein_npeptides[i.protein] - 1
@@ -136,8 +173,12 @@ peptides2Proteins <- function(y, protein.id, sigma=0.5, dpc=c(-4,0.7), prior.mea
   rownames(nobs) <- protein.id.unique
   colnames(nobs) <- colnames(y)
 
+  if (verbose) {
+    message("Proteins: ", nproteins, " Peptides: ", NRows)
+  }
+
   out <- list(E = z)
-  out$genes <- data.frame(NPrec = protein_npeptides, PropObs = rowMeans(nobs) / protein_npeptides)
+  out$genes <- data.frame(NPeptides = protein_npeptides, PropObs = rowMeans(nobs) / protein_npeptides)
   out$other$n.observations <- nobs
 
   if (standard.errors) {
@@ -178,7 +219,7 @@ dpcQuant.default <- function(y, protein.id, dpc=NULL, dpc.slope=0.8, verbose=TRU
 dpcQuant.EList <- function(y, protein.id="Protein.Group", dpc=NULL, dpc.slope=0.8, verbose=TRUE, chunk=1000L, ...) {
   if (is.list(dpc)) dpc <- dpc$dpc
   if (is.null(dpc)) {
-    beta0 <- limpa::estimateDPCIntercept(y$E, dpc.slope=dpc.slope)
+    beta0 <- limpa::estimateDPCIntercept(y, dpc.slope=dpc.slope)
     if (verbose) message("DPC intercept estimated as ", formatC(beta0))
     dpc <- c(beta0=beta0, beta1=dpc.slope)
   }
@@ -188,25 +229,28 @@ dpcQuant.EList <- function(y, protein.id="Protein.Group", dpc=NULL, dpc.slope=0.
     ColName <- protein.id
     protein.id <- y$genes[[ColName]]
     if (is.null(protein.id)) stop("Column \"", ColName, "\" not found in y$genes")
-    y$genes[[ColName]] <- NULL
   } else {
     if (!identical(nrow(y), length(protein.id))) stop("length(protein.id) must match nrows(y)")
+  }
+
+  # If all proteins have just one peptide, call dpcQuantByRow instead
+  a <- anyDuplicated(protein.id)
+  if (identical(a, 0L)) {
+    if (verbose) message("All proteins have exactly one peptide: calling dpcImpute() instead")
+    return(dpcQuantByRow(y, dpc=dpc, verbose=verbose, chunk=chunk, ...))
   }
 
   # Sort peptides in protein order
   o <- order(protein.id)
   protein.id <- protein.id[o]
-  y$E <- y$E[o, ]
-  if (!is.null(y$genes)) {
-    y$genes <- y$genes[o, , drop=FALSE]
-  }
+  y <- y[o, ]
 
   if (verbose) message("Estimating hyperparameters ...")
-  h <- limpa::dpcQuantHyperparam(y$E, protein.id=protein.id, dpc.slope=dpc[2], ...)
+  h <- limpa::dpcQuantHyperparam(y, protein.id=protein.id, dpc.slope=dpc[2], ...)
   h$prior.sd <- max(h$prior.sd, 1)
   h$prior.logFC <- max(h$prior.logFC, 1)
 
-  if (verbose) message("Quantifying proteins using Rust...")
+  if (verbose) message("Quantifying proteins ...")
   y.protein <- peptides2Proteins(y$E,
                                   protein.id = protein.id,
                                   dpc = dpc,
@@ -234,8 +278,64 @@ dpcQuant.EList <- function(y, protein.id="Protein.Group", dpc=NULL, dpc.slope=0.
   }
   y.protein$targets <- y$targets
   y.protein$dpc <- dpc
-  y.protein$prior.mean <- h$prior.mean
-  y.protein$prior.sd <- h$prior.sd
-  y.protein$prior.logFC <- h$prior.logFC
   y.protein
+}
+
+#' Quantify protein expression by row (single-peptide protein groups)
+#'
+#' @param y matrix or EList object
+#' @param ... arguments passed to methods
+#' @export
+dpcQuantByRow <- function(y, ...) {
+  UseMethod("dpcQuantByRow")
+}
+
+#' @rdname dpcQuantByRow
+#' @export
+dpcQuantByRow.default <- function(y, dpc=NULL, dpc.slope=0.8, verbose=TRUE, chunk=1000L, ...) {
+  y <- as.matrix(y)
+  z <- new("EList", list(E=y))
+  dpcQuantByRow(z, dpc=dpc, dpc.slope=dpc.slope, verbose=verbose, chunk=chunk, ...)
+}
+
+#' @rdname dpcQuantByRow
+#' @export
+dpcQuantByRow.EList <- function(y, dpc=NULL, dpc.slope=0.8, verbose=TRUE, chunk=1000L, ...) {
+  if (is.list(dpc)) dpc <- dpc$dpc
+  if (is.null(dpc)) {
+    beta0 <- limpa::estimateDPCIntercept(y, dpc.slope=dpc.slope)
+    if (verbose) message("DPC intercept estimated as ", formatC(beta0))
+    dpc <- c(beta0=beta0, beta1=dpc.slope)
+  }
+
+  if (verbose) message("Estimating hyperparameters ...")
+  h <- limpa::dpcImputeHyperparam(y, dpc.slope=dpc[2], ...)
+
+  if (verbose) message("Imputing peptides ...")
+  protein.id <- seq_len(nrow(y))
+  y.protein <- peptides2Proteins(y,
+                                  protein.id = protein.id,
+                                  dpc = dpc,
+                                  sigma = 0.01,
+                                  prior.mean = h$prior.mean,
+                                  prior.sd = h$prior.sd,
+                                  prior.logFC = h$prior.logFC,
+                                  standard.errors = TRUE,
+                                  verbose = verbose,
+                                  chunk = chunk)
+
+  if (!is.null(y$genes)) y.protein$genes <- data.frame(y$genes, y.protein$genes)
+
+  rownames(y.protein) <- rownames(y)
+  y.protein$targets <- y$targets
+  y.protein$dpc <- dpc
+  y.protein
+}
+
+#' Deprecated alias for dpcQuantByRow
+#'
+#' @param ... arguments passed to dpcQuantByRow
+#' @export
+dpcImpute <- function(...) {
+  dpcQuantByRow(...)
 }
