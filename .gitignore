@@ -1,5 +1,6 @@
 # Rust build artifacts
 target/
+*.llbc
 
 # OS metadata
 .DS_Store
