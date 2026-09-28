@@ -1,3 +1,5 @@
+#![allow(non_snake_case)]
+
 pub mod dpc_core;
 
 use extendr_api::prelude::*;

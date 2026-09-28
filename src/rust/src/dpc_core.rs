@@ -1,3 +1,5 @@
+#![allow(non_snake_case)]
+
 use rayon::prelude::*;
 
 /// 16-point Gauss-Hermite normal distribution quadrature nodes & weights matching statmod::gauss.quad.prob(16, "normal")
