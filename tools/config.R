@@ -70,6 +70,14 @@ cfg <- if (is_debug) "debug" else "release"
   ""
 )
 
+# CPU baseline for the Rust code. On x86_64 the build targets x86-64-v3
+# (AVX2, FMA, BMI2: Intel Haswell 2013+, AMD Zen 1+), never the building
+# machine's own CPU: `-C target-cpu=native` made a binary built on an AVX-512
+# machine stop with "illegal instruction" elsewhere. Other architectures
+# (aarch64, wasm) keep the compiler's default target.
+is_x86_64 <- identical(R.version$arch, "x86_64")
+.target_cpu <- ifelse(is_x86_64 && !is_wasm, "-C target-cpu=x86-64-v3 ", "")
+
 # read in the Makevars.in file checking
 is_windows <- .Platform[["OS.type"]] == "windows"
 
@@ -102,7 +110,8 @@ new_txt <- gsub("@CRAN_FLAGS@", .cran_flags, mv_txt) |>
   gsub("@CLEAN_TARGET@", .clean_targets, x = _) |>
   gsub("@LIBDIR@", .libdir, x = _) |>
   gsub("@TARGET@", .target, x = _) |>
-  gsub("@PANIC_EXPORTS@", .panic_exports, x = _)
+  gsub("@PANIC_EXPORTS@", .panic_exports, x = _) |>
+  gsub("@TARGET_CPU@", .target_cpu, x = _)
 
 message("Writing `", mv_ofp, "`.")
 con <- file(mv_ofp, open = "wb")
