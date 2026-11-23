@@ -71,9 +71,9 @@ Configured the parallel iterator grain size using `.with_min_len(128)` to batch 
 
 **Impact**: Reduces scheduling overhead for datasets with many small protein groups.
 
-### 3. SIMD and LLVM Native Target Compilation
+### 3. SIMD Target Compilation (portable x86-64-v3 baseline)
 
-Appended `-C target-cpu=native` to `RUSTFLAGS` in `src/Makevars.in`. This instructs the Rust/LLVM compiler to emit machine code targeting the exact CPU architecture of the build machine, enabling:
+On x86_64 Linux and macOS, `tools/config.R` adds `-C target-cpu=x86-64-v3` to `RUSTFLAGS` in `src/Makevars.in` (AVX2, FMA, BMI2: Intel Haswell 2013 and later, AMD Zen 1 and later). Other architectures keep the compiler's default target. This was `-C target-cpu=native` until 2026-11: a binary built on an AVX-512 machine then stopped with "illegal instruction" on CPUs without AVX-512, so a binary build depended on which machine built it. The x86-64-v3 baseline enables:
 
 - Auto-vectorization of arithmetic loops (NEON on Apple Silicon, AVX2 on x86-64)
 - Use of fused multiply-add (FMA) instructions where available
@@ -177,7 +177,7 @@ fastlimpadpc/
 │   ├── wrappers.R              # R API: peptides2Proteins, dpcCN, dpcQuant
 │   └── extendr-wrappers.R      # Auto-generated extendr bindings
 ├── src/
-│   ├── Makevars.in             # RUSTFLAGS: -C target-cpu=native
+│   ├── Makevars.in             # RUSTFLAGS: -C target-cpu=x86-64-v3 on x86_64 (tools/config.R)
 │   └── rust/
 │       ├── Cargo.toml          # Dependencies + release profile
 │       └── src/
