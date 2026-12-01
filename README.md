@@ -3,6 +3,7 @@
 [![R Package](https://img.shields.io/badge/R-≥4.2-blue)](https://cran.r-project.org/)
 [![Rust](https://img.shields.io/badge/Rust-≥1.65-orange)](https://www.rust-lang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](https://opensource.org/licenses/MIT)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24703189.svg)](https://doi.org/10.5281/zenodo.24703189)
 
 A drop-in replacement for `limpa::peptides2Proteins` that delivers **66x speedup** over pure R by leveraging a parallel Rust backend with zero-allocation numerical solvers. The package preserves exact numerical alignment with the original R implementation (< 10⁻⁴ tolerance).
 
@@ -202,12 +203,21 @@ devtools::test()
 # [Performance test] R time: 0.079 s | Rust time: 0.003 s | Speedup: 26.3x
 ```
 
+## Citation
+
+If you use `fastlimpadpc` in your research, please cite it using the Zenodo Concept DOI (resolves to the latest version):
+
+> Pang, I., Klare, W., & APAF Bioinformatics Collaborative (2026). *fastlimpadpc: High-Performance Rust Core Engine for Proteomics Peptide-to-Protein Rollup and DPC Modeling*. Zenodo. https://doi.org/10.5281/zenodo.24703189
+
+Machine-readable citation metadata is available in [CITATION.cff](CITATION.cff).
+
 ## License
 
 MIT
 
-## Author
+## Authors
 
-Ignatius Pang — [APAF Bioinformatics](https://www.apaf.com.au/)
+- Ignatius Pang (ORCID: [0000-0001-9703-5741](https://orcid.org/0000-0001-9703-5741)) — [APAF Bioinformatics](https://www.apaf.com.au/)
+- William Klare (ORCID: [0000-0002-1490-9704](https://orcid.org/0000-0002-1490-9704)) — [APAF Bioinformatics](https://www.apaf.com.au/)
 
 <!-- APAF Bioinformatics | README.md | Approved | 2026-07-20 -->

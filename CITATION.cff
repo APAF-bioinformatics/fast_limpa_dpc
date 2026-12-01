@@ -2,6 +2,7 @@ cff-version: 1.2.0
 message: "If you use this software, please cite it as below."
 title: "fastlimpadpc: High-Performance Rust Core Engine for Proteomics Peptide-to-Protein Rollup and DPC Modeling"
 version: 0.1.0
+doi: 10.5281/zenodo.24703189
 date-released: 2026-12-01
 url: "https://github.com/APAF-bioinformatics/fast_limpa_dpc"
 repository-code: "https://github.com/APAF-bioinformatics/fast_limpa_dpc"
