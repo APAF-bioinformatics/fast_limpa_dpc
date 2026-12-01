@@ -11,6 +11,12 @@ authors:
     given-names: "Ignatius"
     orcid: "https://orcid.org/0000-0001-9703-5741"
     affiliation: "Australian Proteome Analysis Facility (APAF), Macquarie University, Sydney, Australia"
+  - family-names: "Klare"
+    given-names: "William"
+    orcid: "https://orcid.org/0000-0002-1490-9704"
+    affiliation: "Australian Proteome Analysis Facility (APAF), Macquarie University, Sydney, Australia"
+  - name: "APAF Bioinformatics Collaborative"
+    affiliation: "Australian Proteome Analysis Facility (APAF), Macquarie University, Sydney, Australia"
 keywords:
   - "proteomics"
   - "mass spectrometry"

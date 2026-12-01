@@ -1,7 +1,10 @@
 Package: fastlimpadpc
 Title: Fast Limpa DPC Rust Core Engine
 Version: 0.1.0
-Authors@R: person("Ignatius", "Pang", email = "ignatius.pang@apaf.org.au", role = c("aut", "cre"))
+Authors@R: c(
+    person("Ignatius", "Pang", email = "ignatius.pang@apaf.org.au", role = c("aut", "cre"), comment = c(ORCID = "0000-0001-9703-5741")),
+    person("William", "Klare", role = "aut", comment = c(ORCID = "0000-0002-1490-9704"))
+  )
 Description: High performance Rust core engine for DPC model fitting and missing value handling.
 License: MIT + file LICENSE
 Encoding: UTF-8
