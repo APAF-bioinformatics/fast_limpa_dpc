@@ -4,3 +4,9 @@
 ^src/rust/target$
 ^src/Makevars$
 ^src/Makevars\.win$
+^LICENSE\.md$
+^CITATION\.cff$
+^\.zenodo\.json$
+^notes$
+^references\.md$
+^scratch_test\.R$

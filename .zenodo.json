@@ -1,0 +1,26 @@
+{
+  "title": "fastlimpadpc: High-Performance Rust Core Engine for Proteomics Peptide-to-Protein Rollup and DPC Modeling",
+  "upload_type": "software",
+  "description": "<p><code>fastlimpadpc</code> is an R package with a parallel Rust core engine (via extendr and Rayon) providing a drop-in, numerically aligned replacement for <code>limpa::peptides2Proteins</code>, <code>limpa::dpcCN</code>, and <code>limpa::dpcQuant</code>. It accelerates Detection Probability Curve (DPC) model fitting, missing value imputation, and peptide-to-protein rollup by over 60x using zero-allocation stack workspace solvers and portable x86-64-v3 SIMD optimizations.</p>",
+  "creators": [
+    {
+      "name": "Pang, Ignatius",
+      "affiliation": "Australian Proteome Analysis Facility (APAF), Macquarie University, Sydney, Australia",
+      "orcid": "0000-0001-9703-5741"
+    }
+  ],
+  "keywords": [
+    "proteomics",
+    "mass spectrometry",
+    "peptide-to-protein rollup",
+    "detection probability curve",
+    "limpa",
+    "R package",
+    "Rust",
+    "extendr",
+    "missing value imputation",
+    "bioinformatics"
+  ],
+  "license": "MIT",
+  "access_right": "open"
+}
